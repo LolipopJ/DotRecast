@@ -9,6 +9,8 @@ public class VNavQueryTest
 {
     private sealed class Query(DtNavMesh navmesh) : DtNavMeshQuery(navmesh)
     {
+        public int Flags(long id) => m_nodePool.FindNode(id).flags;
+
         public DtStatus Portal(long from, long to, out RcVec3f left, out RcVec3f right)
             => GetPortalPoints(from, to, out left, out right, out _, out _);
     }
@@ -164,5 +166,60 @@ public class VNavQueryTest
         Assert.That(query.InitSlicedFindPath(a, a | 2, Start, End, filter, 0).InProgress(), Is.True);
         Assert.That(query.UpdateSlicedFindPath(8, out _).Succeeded(), Is.True);
         Assert.That(heuristic.Calls, Has.Count.EqualTo(calls));
+    }
+
+    [Test]
+    public void AnyAngle_RestoresIntermediatePolygon()
+    {
+        var mesh = CreateMesh();
+        var query = new Query(mesh);
+        long a = mesh.GetPolyRefBase(mesh.GetTile(0));
+        var filter = new DtQueryDefaultFilter();
+        var path = new long[3];
+        query.InitSlicedFindPath(a, a | 2, Start, End, filter, DtFindPathOption.AnyAngle);
+        query.UpdateSlicedFindPath(2, out _);
+        Assert.That(query.Flags(a | 2) & DtNodeFlags.DT_NODE_PARENT_DETACHED, Is.Not.Zero);
+        Assert.That(query.UpdateSlicedFindPath(8, out _).Succeeded(), Is.True);
+        var status = query.FinalizeSlicedFindPath(path, out int count, path.Length);
+        Assert.That(status.Has(DtStatus.DT_BUFFER_TOO_SMALL), Is.False);
+        Assert.That(path[..count], Is.EqualTo(new[] { a, a | 1, a | 2 }));
+        var straight = new DtStraightPath[8];
+        var straightStatus = query.FindStraightPath(Start, End, path, count, straight, out _, straight.Length, 0);
+        Assert.That(straightStatus.Failed(), Is.False);
+    }
+
+    [Test]
+    public void Raycast_OneSlotCannotProveDestination()
+    {
+        var mesh = CreateMesh();
+        var query = new Query(mesh);
+        long a = mesh.GetPolyRefBase(mesh.GetTile(0));
+        var filter = new DtQueryDefaultFilter();
+        var hit = new DtRaycastHit { path = new long[1], maxPath = 1 };
+        var rayStatus = query.Raycast(a, Start, mesh.GetPolyCenter(a | 1), filter, 0, ref hit, 0);
+        Assert.That(hit.t, Is.GreaterThanOrEqualTo(1f));
+        Assert.That(hit.pathCount, Is.EqualTo(1));
+        Assert.That(rayStatus.Has(DtStatus.DT_BUFFER_TOO_SMALL), Is.True);
+
+        var path = new long[8];
+        var shortStatus = query.FindPath(a, a | 2, Start, End, filter, DtFindPathOption.AnyAngle, path, out _, 2, out _);
+        Assert.That(shortStatus.Has(DtStatus.DT_BUFFER_TOO_SMALL), Is.True);
+        var full = query.FindPath(a, a | 2, Start, End, filter, DtFindPathOption.AnyAngle, path, out int count, path.Length, out _);
+        Assert.That(full.Succeeded() && !full.IsPartial(), Is.True);
+        Assert.That(path[..count], Is.EqualTo(new[] { a, a | 1, a | 2 }));
+    }
+
+    [Test]
+    public void AnyAngle_PreservesDirectedPointLinks()
+    {
+        var mesh = CreateMesh(withPoints: true);
+        mesh.GetTile(0).data.polys[1].flags = 0;
+        var query = new Query(mesh);
+        long a = mesh.GetPolyRefBase(mesh.GetTile(0));
+        var path = new long[8];
+        var status = query.FindPath(a, a | 2, Start, End, new DtQueryDefaultFilter(), DtFindPathOption.AnyAngle,
+            path, out int count, path.Length, out _);
+        Assert.That(status.Succeeded() && !status.IsPartial(), Is.True);
+        Assert.That(path[..count], Is.EqualTo(new[] { a, a | 3, a | 4, a | 2 }));
     }
 }

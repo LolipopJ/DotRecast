@@ -1160,9 +1160,6 @@ namespace DotRecast.Detour
                 return DtStatus.DT_FAILURE;
             }
 
-            var rayHit = new DtRaycastHit();
-            rayHit.maxPath = 0;
-
             int iter = 0;
             while (iter < maxIter && !m_openList.IsEmpty())
             {
@@ -1227,7 +1224,9 @@ namespace DotRecast.Detour
                 bool tryLOS = false;
                 if ((m_query.options & DtFindPathOptions.DT_FINDPATH_ANY_ANGLE) != 0)
                 {
-                    if ((parentRef != 0) && (RcVec3f.DistanceSquared(parentNode.pos, bestNode.pos) < m_query.raycastLimitSqr))
+                if (parentRef != 0 && parentPoly.GetPolyType() != DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION &&
+                    bestPoly.GetPolyType() != DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION &&
+                    RcVec3f.DistanceSquared(parentNode.pos, bestNode.pos) < m_query.raycastLimitSqr)
                     {
                         tryLOS = true;
                     }
@@ -1267,6 +1266,7 @@ namespace DotRecast.Detour
                         continue;
                     }
 
+                    status = DtStatus.DT_SUCCESS;
                     var candidate = neighbourNode.pos;
                     if (m_query.useEdgeIntersections || (m_query.heuristic != null && neighbourRef == m_query.endRef))
                     {
@@ -1286,19 +1286,15 @@ namespace DotRecast.Detour
                     float heuristic = 0;
 
                     // raycast parent
-                    bool foundShortCut = false;
-                    rayHit.pathCost = rayHit.t = 0;
-                    if (tryLOS)
-                    {
-                        Raycast(parentRef, parentNode.pos, candidate, m_query.filter, DtRaycastOptions.DT_RAYCAST_USE_COSTS, ref rayHit, grandpaRef);
-                        foundShortCut = rayHit.t >= 1.0f;
-                    }
+                    float shortcutCost = 0;
+                    bool foundShortCut = tryLOS && neighbourPoly.GetPolyType() != DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION &&
+                        TryShortcut(parentNode, grandpaRef, candidate, neighbourRef, out shortcutCost);
 
                     // update move cost
                     if (foundShortCut)
                     {
                         // shortcut found using raycast. Using shorter cost instead
-                        cost = parentNode.cost + rayHit.pathCost;
+                        cost = parentNode.cost + shortcutCost;
                     }
                     else
                     {
@@ -1392,6 +1388,68 @@ namespace DotRecast.Detour
             return m_query.status;
         }
 
+        private long[] m_raycastPath;
+
+        private bool TryShortcut(DtNode parent, long grandpaRef, RcVec3f target, long targetRef, out float cost)
+        {
+            m_raycastPath ??= new long[32];
+            while (true)
+            {
+                var hit = new DtRaycastHit { path = m_raycastPath, maxPath = m_raycastPath.Length };
+                var status = Raycast(parent.id, parent.pos, target, m_query.filter,
+                    DtRaycastOptions.DT_RAYCAST_USE_COSTS, ref hit, grandpaRef);
+                cost = hit.pathCost;
+                if (status.Failed())
+                    return false;
+                if (!status.Has(DtStatus.DT_BUFFER_TOO_SMALL))
+                    return !status.IsPartial() && hit.t >= 1 && hit.pathCount > 0 &&
+                        EndsAtPortal(hit.path[hit.pathCount - 1], targetRef);
+
+                m_raycastPath = new long[checked(m_raycastPath.Length * 2)];
+            }
+        }
+
+        // A ray ending exactly on a portal can stop on either side of it.
+        private bool EndsAtPortal(long last, long target)
+        {
+            return last == target || GetPortalPoints(last, target, out _, out _, out _, out _).Succeeded();
+        }
+
+        private DtStatus StorePath(DtNode node, Span<long> path, out int count, int maxPath)
+        {
+            count = 0;
+            var result = DtStatus.DT_SUCCESS | (m_query.status & DtStatus.DT_STATUS_DETAIL_MASK);
+            var filter = m_query.filter;
+            m_query = default;
+            while (node != null)
+            {
+                if (count >= maxPath)
+                    return result | DtStatus.DT_BUFFER_TOO_SMALL;
+
+                var next = m_nodePool.GetNodeAtIdx(node.pidx);
+                if ((node.flags & DtNodeFlags.DT_NODE_PARENT_DETACHED) == 0)
+                {
+                    path[count++] = node.id;
+                }
+                else
+                {
+                    var status = Raycast(node.id, node.pos, next.pos, filter, out float t, out _,
+                        path.Slice(count), out int written, maxPath - count);
+                    if (status.Failed())
+                        return status;
+                    count += written;
+                    if (status.Has(DtStatus.DT_BUFFER_TOO_SMALL))
+                        return result | DtStatus.DT_BUFFER_TOO_SMALL;
+                    if (status.IsPartial() || written == 0 || t < 1 || !EndsAtPortal(path[count - 1], next.id))
+                        return DtStatus.DT_FAILURE;
+                    if (path[count - 1] == next.id)
+                        --count;
+                }
+                node = next;
+            }
+            return result;
+        }
+
         /// Finalizes and returns the results of a sliced path query.
         ///  @param[out]	path		An ordered list of polygon references representing the path. (Start to end.) 
         ///  							[(polyRef) * @p pathCount]
@@ -1402,7 +1460,7 @@ namespace DotRecast.Detour
         {
             pathCount = 0;
 
-            if (path.IsEmpty || maxPath <= 0)
+            if (maxPath <= 0 || maxPath > path.Length)
             {
                 return DtStatus.DT_FAILURE | DtStatus.DT_INVALID_PARAM;
             }
@@ -1444,37 +1502,7 @@ namespace DotRecast.Detour
                 }
                 while (null != node);
 		
-                // Store path
-                node = prev;
-                do
-                {
-                    DtNode next = m_nodePool.GetNodeAtIdx(node.pidx);
-                    DtStatus status = DtStatus.DT_STATUS_NOTHING;
-                    if ((node.flags & DtNodeFlags.DT_NODE_PARENT_DETACHED) != 0)
-                    {
-                        float t;
-                        int m;
-                        status = Raycast(node.id, node.pos, next.pos, m_query.filter, out t, out var normal, path.Slice(n), out m, maxPath-n);
-                        n += m;
-                        // raycast ends on poly boundary and the path might include the next poly boundary.
-                        if (path[n-1] == next.id)
-                            n--; // remove to avoid duplicates
-                    }
-                    else
-                    {
-                        path[n++] = node.id;
-                        if (n >= maxPath)
-                            status = DtStatus.DT_BUFFER_TOO_SMALL;
-                    }
-
-                    if (status.Has(DtStatus.DT_STATUS_DETAIL_MASK))
-                    {
-                        m_query.status |= status & DtStatus.DT_STATUS_DETAIL_MASK;
-                        break;
-                    }
-                    node = next;
-                }
-                while (null != node);
+                return StorePath(prev, path, out pathCount, maxPath);
             }
 	
             DtStatus details = m_query.status & DtStatus.DT_STATUS_DETAIL_MASK;
@@ -1553,37 +1581,7 @@ namespace DotRecast.Detour
                 }
                 while (null != node);
 		
-                // Store path
-                node = prev;
-                do
-                {
-                    DtNode next = m_nodePool.GetNodeAtIdx(node.pidx);
-                    DtStatus status = DtStatus.DT_STATUS_NOTHING;
-                    if ((node.flags & DtNodeFlags.DT_NODE_PARENT_DETACHED) != 0)
-                    {
-                        float t;
-                        int m;
-                        status = Raycast(node.id, node.pos, next.pos, m_query.filter, out t, out var normal, path.Slice(n), out m, maxPath-n);
-                        n += m;
-                        // raycast ends on poly boundary and the path might include the next poly boundary.
-                        if (path[n-1] == next.id)
-                            n--; // remove to avoid duplicates
-                    }
-                    else
-                    {
-                        path[n++] = node.id;
-                        if (n >= maxPath)
-                            status = DtStatus.DT_BUFFER_TOO_SMALL;
-                    }
-
-                    if (status.Has(DtStatus.DT_STATUS_DETAIL_MASK))
-                    {
-                        m_query.status |= status & DtStatus.DT_STATUS_DETAIL_MASK;
-                        break;
-                    }
-                    node = next;
-                }
-                while (null != node);
+                return StorePath(prev, path, out pathCount, maxPath);
             }
 	
             DtStatus details = m_query.status & DtStatus.DT_STATUS_DETAIL_MASK;
@@ -2485,7 +2483,7 @@ namespace DotRecast.Detour
                 {
                     // Could not hit the polygon, keep the old t and report hit.
                     hit.pathCount = n;
-                    return DtStatus.DT_SUCCESS;
+                    return status;
                 }
 
                 hit.hitEdgeIndex = segMax;
