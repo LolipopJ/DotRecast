@@ -135,6 +135,34 @@ namespace DotRecast.Detour
             return linkIdx;
         }
 
+        /// Adds a directed link from a polygon in this tile to an existing polygon.
+        /// Call only while the mesh is exclusively owned, before running queries.
+        public void AddLink(DtMeshTile tile, DtPoly from, long toRef, byte edge, byte side)
+        {
+            if (tile.linksFreeList == DT_NULL_LINK)
+            {
+                // Keep the serialized capacity and all existing link indices unchanged.
+                int start = tile.links.Length;
+                var links = new DtLink[checked(start * 2)];
+                Array.Copy(tile.links, links, start);
+                for (int i = start; i < links.Length; ++i)
+                    links[i] = new DtLink { next = i + 1 };
+                links[links.Length - 1].next = DT_NULL_LINK;
+
+                tile.links = links;
+                tile.linksFreeList = start;
+            }
+
+            int index = AllocLink(tile);
+            DtLink link = tile.links[index];
+            link.refs = toRef;
+            link.edge = edge;
+            link.side = side;
+            link.bmin = link.bmax = 0;
+            link.next = from.firstLink;
+            from.firstLink = index;
+        }
+
         private void FreeLink(DtMeshTile tile, int link)
         {
             tile.links[link].next = tile.linksFreeList;

@@ -2159,6 +2159,14 @@ namespace DotRecast.Detour
                 return DtStatus.DT_FAILURE | DtStatus.DT_INVALID_PARAM;
             }
 
+            // A directed link between two off-mesh points exits at the destination.
+            if (fromPoly.GetPolyType() == DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION &&
+                toPoly.GetPolyType() == DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION)
+            {
+                left = right = toTile.data.verts.ToVec3(toPoly.verts[0] * 3);
+                return DtStatus.DT_SUCCESS;
+            }
+
             // Handle off-mesh connections.
             if (fromPoly.GetPolyType() == DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION)
             {
