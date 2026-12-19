@@ -113,4 +113,56 @@ public class VNavQueryTest
         Assert.That(right, Is.EqualTo(left));
         Assert.That(reverseStatus.Failed(), Is.True);
     }
+
+    private sealed class RecordingHeuristic(bool stop) : IDtQueryHeuristic
+    {
+        public readonly List<RcVec3f> Calls = new();
+
+        public float GetCost(RcVec3f neighbourPos, RcVec3f endPos)
+        {
+            Calls.Add(neighbourPos);
+            if (stop && neighbourPos.X >= 1)
+                return -1;
+            return DtDefaultQueryHeuristic.Default.GetCost(neighbourPos, endPos) * (stop ? 1 : 10);
+        }
+    }
+
+    private static readonly RcVec3f Start = new(0.5f, 0, 0.5f);
+    private static readonly RcVec3f End = new(2.5f, 0, 0.5f);
+
+    [Test]
+    public void FindPath_ToleranceDoesNotLeakIntoNextQuery()
+    {
+        var mesh = CreateMesh();
+        var query = new Query(mesh);
+        long a = mesh.GetPolyRefBase(mesh.GetTile(0));
+        var filter = new DtQueryDefaultFilter();
+        var path = new long[8];
+        var option = new DtFindPathOption(new RecordingHeuristic(true), 0, 0);
+        var first = query.FindPath(a, a | 2, Start, End, filter, option, path, out int count, path.Length, out bool stopped);
+        Assert.That(first.IsPartial() && stopped, Is.True);
+        Assert.That(path[..count], Is.EqualTo(new[] { a }));
+
+        var second = query.FindPath(a, a | 2, Start, End, filter, DtFindPathOption.NoOption, path, out count, path.Length, out stopped);
+        Assert.That(second.Succeeded() && !second.IsPartial() && !stopped, Is.True);
+        Assert.That(path[..count], Is.EqualTo(new[] { a, a | 1, a | 2 }));
+    }
+
+    [Test]
+    public void Sliced_UsesCustomHeuristicAndResetsOnRestart()
+    {
+        var mesh = CreateMesh();
+        var query = new Query(mesh);
+        long a = mesh.GetPolyRefBase(mesh.GetTile(0));
+        var filter = new DtQueryDefaultFilter();
+        var heuristic = new RecordingHeuristic(false);
+        var option = new DtFindPathOption(heuristic, 0, 0);
+        Assert.That(query.InitSlicedFindPath(a, a | 2, Start, End, filter, option).InProgress(), Is.True);
+        query.UpdateSlicedFindPath(1, out _);
+        int calls = heuristic.Calls.Count;
+        Assert.That(calls, Is.GreaterThanOrEqualTo(2));
+        Assert.That(query.InitSlicedFindPath(a, a | 2, Start, End, filter, 0).InProgress(), Is.True);
+        Assert.That(query.UpdateSlicedFindPath(8, out _).Succeeded(), Is.True);
+        Assert.That(heuristic.Calls, Has.Count.EqualTo(calls));
+    }
 }

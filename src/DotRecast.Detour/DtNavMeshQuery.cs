@@ -1057,6 +1057,35 @@ namespace DotRecast.Detour
         ///  @param[in]		options		query options (see: #dtFindPathOptions)
         /// @returns The status flags for the query.
         public DtStatus InitSlicedFindPath(long startRef, long endRef, RcVec3f startPos, RcVec3f endPos, IDtQueryFilter filter, int options)
+            => InitSearch(startRef, endRef, startPos, endPos, filter, new DtFindPathOption(null, options, 0), false);
+
+        public DtStatus InitSlicedFindPath(long startRef, long endRef, RcVec3f startPos, RcVec3f endPos,
+            IDtQueryFilter filter, DtFindPathOption option)
+            => InitSearch(startRef, endRef, startPos, endPos, filter, option, false);
+
+        /// A negative heuristic stops at the current polygon. Other partial results do not imply tolerance.
+        public DtStatus FindPath(long startRef, long endRef, RcVec3f startPos, RcVec3f endPos,
+            IDtQueryFilter filter, DtFindPathOption option, Span<long> path, out int pathCount,
+            int maxPath, out bool reachedTolerance)
+        {
+            pathCount = 0;
+            reachedTolerance = false;
+            if (maxPath <= 0 || maxPath > path.Length)
+                return DtStatus.DT_FAILURE | DtStatus.DT_INVALID_PARAM;
+
+            var status = InitSearch(startRef, endRef, startPos, endPos, filter, option, true);
+            if (status.Failed())
+                return status;
+
+            while (status.InProgress())
+                status = UpdateSlicedFindPath(int.MaxValue, out _);
+
+            reachedTolerance = m_query.reachedTolerance;
+            return FinalizeSlicedFindPath(path, out pathCount, maxPath);
+        }
+
+        private DtStatus InitSearch(long startRef, long endRef, RcVec3f startPos, RcVec3f endPos,
+            IDtQueryFilter filter, DtFindPathOption option, bool useEdgeIntersections)
         {
             // Init path state.
             m_query = new DtQueryData();
@@ -1066,8 +1095,10 @@ namespace DotRecast.Detour
             m_query.startPos = startPos;
             m_query.endPos = endPos;
             m_query.filter = filter;
-            m_query.options = options;
-            m_query.raycastLimitSqr = float.MaxValue;
+            m_query.options = option.options;
+            m_query.heuristic = option.heuristic;
+            m_query.useEdgeIntersections = useEdgeIntersections;
+            m_query.raycastLimitSqr = option.raycastLimit == float.MaxValue ? float.MaxValue : RcMath.Sqr(option.raycastLimit);
 
             // Validate input
             if (!m_nav.IsValidPolyRef(startRef) || !m_nav.IsValidPolyRef(endRef) || !startPos.IsFinite() || !endPos.IsFinite() || null == filter)
@@ -1076,7 +1107,7 @@ namespace DotRecast.Detour
             }
 
             // trade quality with performance?
-            if ((options & DtFindPathOptions.DT_FINDPATH_ANY_ANGLE) != 0)
+            if (option.heuristic == null && (option.options & DtFindPathOptions.DT_FINDPATH_ANY_ANGLE) != 0)
             {
                 // limiting to several times the character radius yields nice results. It is not sensitive
                 // so it is enough to compute it from the first tile.
@@ -1098,7 +1129,7 @@ namespace DotRecast.Detour
             startNode.pos = startPos;
             startNode.pidx = 0;
             startNode.cost = 0;
-            startNode.total = RcVec3f.Distance(startPos, endPos) * DtDefaultQueryHeuristic.H_SCALE;
+            startNode.total = (option.heuristic ?? DtDefaultQueryHeuristic.Default).GetCost(startPos, endPos);
             startNode.id = startRef;
             startNode.flags = DtNodeFlags.DT_NODE_OPEN;
             m_openList.Push(startNode);
@@ -1236,13 +1267,19 @@ namespace DotRecast.Detour
                         continue;
                     }
 
-                    // If the node is visited the first time, calculate node position.
-                    if (neighbourNode.flags == 0)
+                    var candidate = neighbourNode.pos;
+                    if (m_query.useEdgeIntersections || (m_query.heuristic != null && neighbourRef == m_query.endRef))
                     {
-                        GetEdgeMidPoint(bestRef, bestPoly, bestTile,
-                            neighbourRef, neighbourPoly, neighbourTile,
-                            ref neighbourNode.pos);
+                        status = GetEdgeIntersectionPoint(bestNode.pos, bestRef, bestPoly, bestTile,
+                            m_query.endPos, neighbourRef, neighbourPoly, neighbourTile, ref candidate);
                     }
+                    else if (m_query.heuristic != null || neighbourNode.flags == 0)
+                    {
+                        status = GetEdgeMidPoint(bestRef, bestPoly, bestTile,
+                            neighbourRef, neighbourPoly, neighbourTile, ref candidate);
+                    }
+                    if (status.Failed())
+                        continue;
 
                     // Calculate cost and heuristic.
                     float cost = 0;
@@ -1253,7 +1290,7 @@ namespace DotRecast.Detour
                     rayHit.pathCost = rayHit.t = 0;
                     if (tryLOS)
                     {
-                        Raycast(parentRef, parentNode.pos, neighbourNode.pos, m_query.filter, DtRaycastOptions.DT_RAYCAST_USE_COSTS, ref rayHit, grandpaRef);
+                        Raycast(parentRef, parentNode.pos, candidate, m_query.filter, DtRaycastOptions.DT_RAYCAST_USE_COSTS, ref rayHit, grandpaRef);
                         foundShortCut = rayHit.t >= 1.0f;
                     }
 
@@ -1266,7 +1303,7 @@ namespace DotRecast.Detour
                     else
                     {
                         // No shortcut found.
-                        float curCost = m_query.filter.GetCost(bestNode.pos, neighbourNode.pos,
+                        float curCost = m_query.filter.GetCost(bestNode.pos, candidate,
                             parentRef, parentTile, parentPoly,
                             bestRef, bestTile, bestPoly,
                             neighbourRef, neighbourTile, neighbourPoly);
@@ -1276,7 +1313,7 @@ namespace DotRecast.Detour
                     // Special case for last node.
                     if (neighbourRef == m_query.endRef)
                     {
-                        float endCost = m_query.filter.GetCost(neighbourNode.pos, m_query.endPos,
+                        float endCost = m_query.filter.GetCost(candidate, m_query.endPos,
                             bestRef, bestTile, bestPoly,
                             neighbourRef, neighbourTile, neighbourPoly,
                             0, null, null);
@@ -1286,7 +1323,15 @@ namespace DotRecast.Detour
                     }
                     else
                     {
-                        heuristic = RcVec3f.Distance(neighbourNode.pos, m_query.endPos) * DtDefaultQueryHeuristic.H_SCALE;
+                        heuristic = (m_query.heuristic ?? DtDefaultQueryHeuristic.Default).GetCost(candidate, m_query.endPos);
+                        if (m_query.useEdgeIntersections && heuristic < 0)
+                        {
+                            m_query.lastBestNode = bestNode;
+                            m_query.reachedTolerance = true;
+                            m_query.status = DtStatus.DT_SUCCESS | (m_query.status & DtStatus.DT_STATUS_DETAIL_MASK);
+                            doneIters = iter;
+                            return m_query.status;
+                        }
                     }
 
                     float total = cost + heuristic;
@@ -1304,6 +1349,7 @@ namespace DotRecast.Detour
                     }
 
                     // Add or update the node.
+                    neighbourNode.pos = candidate;
                     neighbourNode.pidx = foundShortCut ? bestNode.pidx : m_nodePool.GetNodeIdx(bestNode);
                     neighbourNode.id = neighbourRef;
                     neighbourNode.flags = (neighbourNode.flags & ~(DtNodeFlags.DT_NODE_CLOSED | DtNodeFlags.DT_NODE_PARENT_DETACHED));
