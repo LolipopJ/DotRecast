@@ -1052,11 +1052,11 @@ namespace DotRecast.Detour
         ///  @param[in]		options		query options (see: #dtFindPathOptions)
         /// @returns The status flags for the query.
         public DtStatus InitSlicedFindPath(long startRef, long endRef, RcVec3f startPos, RcVec3f endPos, IDtQueryFilter filter, int options)
-            => InitSearch(startRef, endRef, startPos, endPos, filter, new DtFindPathOption(null, options, 0), false);
+            => InitSearch(startRef, endRef, startPos, endPos, filter, new DtFindPathOption(null, options, 0), isNonSlicedSearch: false);
 
         public DtStatus InitSlicedFindPath(long startRef, long endRef, RcVec3f startPos, RcVec3f endPos,
             IDtQueryFilter filter, DtFindPathOption option)
-            => InitSearch(startRef, endRef, startPos, endPos, filter, option, false);
+            => InitSearch(startRef, endRef, startPos, endPos, filter, option, isNonSlicedSearch: false);
 
         /// A negative heuristic stops at the current polygon. Other partial results do not imply tolerance.
         public DtStatus FindPath(long startRef, long endRef, RcVec3f startPos, RcVec3f endPos,
@@ -1068,7 +1068,7 @@ namespace DotRecast.Detour
             if (maxPath <= 0 || maxPath > path.Length)
                 return DtStatus.DT_FAILURE | DtStatus.DT_INVALID_PARAM;
 
-            var status = InitSearch(startRef, endRef, startPos, endPos, filter, option, true);
+            var status = InitSearch(startRef, endRef, startPos, endPos, filter, option, isNonSlicedSearch: true);
             if (status.Failed())
                 return status;
 
@@ -1080,7 +1080,7 @@ namespace DotRecast.Detour
         }
 
         private DtStatus InitSearch(long startRef, long endRef, RcVec3f startPos, RcVec3f endPos,
-            IDtQueryFilter filter, DtFindPathOption option, bool useEdgeIntersections)
+            IDtQueryFilter filter, DtFindPathOption option, bool isNonSlicedSearch)
         {
             // Init path state.
             m_query = new DtQueryData();
@@ -1092,7 +1092,7 @@ namespace DotRecast.Detour
             m_query.filter = filter;
             m_query.options = option.options;
             m_query.heuristic = option.heuristic;
-            m_query.useEdgeIntersections = useEdgeIntersections;
+            m_query.isNonSlicedSearch = isNonSlicedSearch;
             m_query.raycastLimitSqr = option.raycastLimit == float.MaxValue ? float.MaxValue : RcMath.Sqr(option.raycastLimit);
 
             // Validate input
@@ -1263,7 +1263,7 @@ namespace DotRecast.Detour
 
                     status = DtStatus.DT_SUCCESS;
                     var candidate = neighbourNode.pos;
-                    if (m_query.useEdgeIntersections || (m_query.heuristic != null && neighbourRef == m_query.endRef))
+                    if (m_query.isNonSlicedSearch || (m_query.heuristic != null && neighbourRef == m_query.endRef))
                     {
                         status = GetEdgeIntersectionPoint(bestNode.pos, bestRef, bestPoly, bestTile,
                             m_query.endPos, neighbourRef, neighbourPoly, neighbourTile, ref candidate);
@@ -1315,7 +1315,7 @@ namespace DotRecast.Detour
                     else
                     {
                         heuristic = (m_query.heuristic ?? DtDefaultQueryHeuristic.Default).GetCost(candidate, m_query.endPos);
-                        if (m_query.useEdgeIntersections && heuristic < 0)
+                        if (m_query.isNonSlicedSearch && heuristic < 0)
                         {
                             m_query.lastBestNode = bestNode;
                             m_query.reachedTolerance = true;
@@ -1398,20 +1398,39 @@ namespace DotRecast.Detour
                     return false;
                 if (!status.Has(DtStatus.DT_BUFFER_TOO_SMALL))
                     return !status.IsPartial() && hit.t >= 1 && hit.pathCount > 0 &&
-                        EndsAtPortal(hit.path[hit.pathCount - 1], targetRef);
+                        EndsAtPortal(hit.path[hit.pathCount - 1], targetRef, target);
 
                 m_raycastPath = new long[checked(m_raycastPath.Length * 2)];
             }
         }
 
         // A ray ending exactly on a portal can stop on either side of it.
-        private bool EndsAtPortal(long last, long target)
+        private bool EndsAtPortal(long last, long target, RcVec3f endpoint)
         {
-            return last == target || GetPortalPoints(last, target, out _, out _, out _, out _).Succeeded();
+            if (last == target)
+                return true;
+
+            return GetPortalPoints(last, target, out var left, out var right, out _, out _).Succeeded()
+                && DtUtils.DistancePtSegSqr2D(endpoint, left, right, out _) <= RcMath.Sqr(0.001f);
         }
 
         private DtStatus StorePath(DtNode node, Span<long> path, out int count, int maxPath)
         {
+            // Reverse the parent chain and move each shortcut flag to the outgoing edge.
+            DtNode prev = null;
+            int prevRay = 0;
+            while (node != null)
+            {
+                var next = m_nodePool.GetNodeAtIdx(node.pidx);
+                node.pidx = m_nodePool.GetNodeIdx(prev);
+                int nextRay = node.flags & DtNodeFlags.DT_NODE_PARENT_DETACHED;
+                node.flags = (node.flags & ~DtNodeFlags.DT_NODE_PARENT_DETACHED) | prevRay;
+                prevRay = nextRay;
+                prev = node;
+                node = next;
+            }
+
+            node = prev;
             count = 0;
             var result = DtStatus.DT_SUCCESS | (m_query.status & DtStatus.DT_STATUS_DETAIL_MASK);
             var filter = m_query.filter;
@@ -1435,7 +1454,7 @@ namespace DotRecast.Detour
                     count += written;
                     if (status.Has(DtStatus.DT_BUFFER_TOO_SMALL))
                         return result | DtStatus.DT_BUFFER_TOO_SMALL;
-                    if (status.IsPartial() || written == 0 || t < 1 || !EndsAtPortal(path[count - 1], next.id))
+                    if (status.IsPartial() || written == 0 || t < 1 || !EndsAtPortal(path[count - 1], next.id, next.pos))
                         return DtStatus.DT_FAILURE;
                     if (path[count - 1] == next.id)
                         --count;
@@ -1476,28 +1495,11 @@ namespace DotRecast.Detour
             }
             else
             {
-                // Reverse the path.
                 RcDebug.Assert(null != m_query.lastBestNode);
-		
                 if (m_query.lastBestNode.id != m_query.endRef)
                     m_query.status |= DtStatus.DT_PARTIAL_RESULT;
 
-                DtNode prev = null;
-                DtNode node = m_query.lastBestNode;
-                int prevRay = 0;
-                do
-                {
-                    DtNode next = m_nodePool.GetNodeAtIdx(node.pidx);
-                    node.pidx = m_nodePool.GetNodeIdx(prev);
-                    prev = node;
-                    int nextRay = node.flags & DtNodeFlags.DT_NODE_PARENT_DETACHED; // keep track of whether parent is not adjacent (i.e. due to raycast shortcut)
-                    node.flags = (node.flags & ~DtNodeFlags.DT_NODE_PARENT_DETACHED) | prevRay; // and store it in the reversed path's node
-                    prevRay = nextRay;
-                    node = next;
-                }
-                while (null != node);
-		
-                return StorePath(prev, path, out pathCount, maxPath);
+                return StorePath(m_query.lastBestNode, path, out pathCount, maxPath);
             }
 	
             DtStatus details = m_query.status & DtStatus.DT_STATUS_DETAIL_MASK;
@@ -1546,7 +1548,6 @@ namespace DotRecast.Detour
             else
             {
                 // Find furthest existing node that was visited.
-                DtNode prev = null;
                 DtNode node = null;
                 for (int i = existingSize-1; i >= 0; --i)
                 {
@@ -1562,21 +1563,7 @@ namespace DotRecast.Detour
                     node = m_query.lastBestNode;
                 }
 		
-                // Reverse the path.
-                int prevRay = 0;
-                do
-                {
-                    DtNode next = m_nodePool.GetNodeAtIdx(node.pidx);
-                    node.pidx = m_nodePool.GetNodeIdx(prev);
-                    prev = node;
-                    int nextRay = node.flags & DtNodeFlags.DT_NODE_PARENT_DETACHED; // keep track of whether parent is not adjacent (i.e. due to raycast shortcut)
-                    node.flags = (node.flags & ~DtNodeFlags.DT_NODE_PARENT_DETACHED) | prevRay; // and store it in the reversed path's node
-                    prevRay = nextRay;
-                    node = next;
-                }
-                while (null != node);
-		
-                return StorePath(prev, path, out pathCount, maxPath);
+                return StorePath(node, path, out pathCount, maxPath);
             }
 	
             DtStatus details = m_query.status & DtStatus.DT_STATUS_DETAIL_MASK;

@@ -33,7 +33,7 @@ namespace DotRecast.Detour
         public RcVec3f endPos;
         public IDtQueryFilter filter;
         public IDtQueryHeuristic heuristic;
-        public bool useEdgeIntersections;
+        public bool isNonSlicedSearch;
         public bool reachedTolerance;
         public int options;
         public float raycastLimitSqr;

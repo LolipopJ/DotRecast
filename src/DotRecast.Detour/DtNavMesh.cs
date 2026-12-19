@@ -128,18 +128,6 @@ namespace DotRecast.Detour
         private int AllocLink(DtMeshTile tile)
         {
             if (tile.linksFreeList == DT_NULL_LINK)
-                return DT_NULL_LINK;
-
-            int linkIdx = tile.linksFreeList;
-            tile.linksFreeList = tile.links[linkIdx].next;
-            return linkIdx;
-        }
-
-        /// Adds a directed link from a polygon in this tile to an existing polygon.
-        /// Call only while the mesh is exclusively owned, before running queries.
-        public void AddLink(DtMeshTile tile, DtPoly from, long toRef, byte edge, byte side)
-        {
-            if (tile.linksFreeList == DT_NULL_LINK)
             {
                 // Keep the serialized capacity and all existing link indices unchanged.
                 int start = tile.links.Length;
@@ -153,6 +141,15 @@ namespace DotRecast.Detour
                 tile.linksFreeList = start;
             }
 
+            int linkIdx = tile.linksFreeList;
+            tile.linksFreeList = tile.links[linkIdx].next;
+            return linkIdx;
+        }
+
+        /// Adds a directed link from a polygon in this tile to an existing polygon.
+        /// Call only while the mesh is exclusively owned, before running queries.
+        public void AddLink(DtMeshTile tile, DtPoly from, long toRef, byte edge, byte side)
+        {
             int index = AllocLink(tile);
             DtLink link = tile.links[index];
             link.refs = toRef;
@@ -744,53 +741,50 @@ namespace DotRecast.Detour
                     // Create new links
                     int va = poly.verts[j] * 3;
                     int vb = poly.verts[(j + 1) % nv] * 3;
-                    int nnei = FindConnectingPolys(tile.data.verts, va, vb, target, DtUtils.OppositeTile(dir), ref connectPolys);
+                    FindConnectingPolys(tile.data.verts, va, vb, target, DtUtils.OppositeTile(dir), ref connectPolys);
                     foreach (var connectPoly in connectPolys)
                     {
                         int idx = AllocLink(tile);
-                        if (idx != DT_NULL_LINK)
+                        DtLink link = tile.links[idx];
+                        link.refs = connectPoly.refs;
+                        link.edge = (byte)j;
+                        link.side = (byte)dir;
+
+                        link.next = poly.firstLink;
+                        poly.firstLink = idx;
+
+                        // Compress portal limits to a byte value.
+                        if (dir == 0 || dir == 4)
                         {
-                            DtLink link = tile.links[idx];
-                            link.refs = connectPoly.refs;
-                            link.edge = (byte)j;
-                            link.side = (byte)dir;
-
-                            link.next = poly.firstLink;
-                            poly.firstLink = idx;
-
-                            // Compress portal limits to a byte value.
-                            if (dir == 0 || dir == 4)
+                            float tmin = (connectPoly.tmin - tile.data.verts[va + 2])
+                                         / (tile.data.verts[vb + 2] - tile.data.verts[va + 2]);
+                            float tmax = (connectPoly.tmax - tile.data.verts[va + 2])
+                                         / (tile.data.verts[vb + 2] - tile.data.verts[va + 2]);
+                            if (tmin > tmax)
                             {
-                                float tmin = (connectPoly.tmin - tile.data.verts[va + 2])
-                                             / (tile.data.verts[vb + 2] - tile.data.verts[va + 2]);
-                                float tmax = (connectPoly.tmax - tile.data.verts[va + 2])
-                                             / (tile.data.verts[vb + 2] - tile.data.verts[va + 2]);
-                                if (tmin > tmax)
-                                {
-                                    float temp = tmin;
-                                    tmin = tmax;
-                                    tmax = temp;
-                                }
-
-                                link.bmin = (byte)MathF.Round(Math.Clamp(tmin, 0.0f, 1.0f) * 255.0f);
-                                link.bmax = (byte)MathF.Round(Math.Clamp(tmax, 0.0f, 1.0f) * 255.0f);
+                                float temp = tmin;
+                                tmin = tmax;
+                                tmax = temp;
                             }
-                            else if (dir == 2 || dir == 6)
+
+                            link.bmin = (byte)MathF.Round(Math.Clamp(tmin, 0.0f, 1.0f) * 255.0f);
+                            link.bmax = (byte)MathF.Round(Math.Clamp(tmax, 0.0f, 1.0f) * 255.0f);
+                        }
+                        else if (dir == 2 || dir == 6)
+                        {
+                            float tmin = (connectPoly.tmin - tile.data.verts[va])
+                                         / (tile.data.verts[vb] - tile.data.verts[va]);
+                            float tmax = (connectPoly.tmax - tile.data.verts[va])
+                                         / (tile.data.verts[vb] - tile.data.verts[va]);
+                            if (tmin > tmax)
                             {
-                                float tmin = (connectPoly.tmin - tile.data.verts[va])
-                                             / (tile.data.verts[vb] - tile.data.verts[va]);
-                                float tmax = (connectPoly.tmax - tile.data.verts[va])
-                                             / (tile.data.verts[vb] - tile.data.verts[va]);
-                                if (tmin > tmax)
-                                {
-                                    float temp = tmin;
-                                    tmin = tmax;
-                                    tmax = temp;
-                                }
-
-                                link.bmin = (byte)MathF.Round(Math.Clamp(tmin, 0.0f, 1.0f) * 255.0f);
-                                link.bmax = (byte)MathF.Round(Math.Clamp(tmax, 0.0f, 1.0f) * 255.0f);
+                                float temp = tmin;
+                                tmin = tmax;
+                                tmax = temp;
                             }
+
+                            link.bmin = (byte)MathF.Round(Math.Clamp(tmin, 0.0f, 1.0f) * 255.0f);
+                            link.bmax = (byte)MathF.Round(Math.Clamp(tmax, 0.0f, 1.0f) * 255.0f);
                         }
                     }
                 }

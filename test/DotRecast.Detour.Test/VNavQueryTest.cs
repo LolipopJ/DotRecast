@@ -15,7 +15,7 @@ public class VNavQueryTest
             => GetPortalPoints(from, to, out left, out right, out _, out _);
     }
 
-    private static DtNavMesh CreateMesh(bool withPoints = false)
+    private static DtNavMesh CreateMesh(bool withPoints = false, int capacity = 6)
     {
         var navmesh = new DtNavMesh();
         var param = new DtNavMeshParams { tileWidth = 3, tileHeight = 1, maxTiles = 1, maxPolys = 8 };
@@ -50,7 +50,7 @@ public class VNavQueryTest
 
         var data = new DtMeshData
         {
-            header = new DtMeshHeader { polyCount = polys.Length, vertCount = verts.Count / 3, maxLinkCount = 6 },
+            header = new DtMeshHeader { polyCount = polys.Length, vertCount = verts.Count / 3, maxLinkCount = capacity },
             polys = polys,
             verts = verts.ToArray()
         };
@@ -65,6 +65,38 @@ public class VNavQueryTest
             navmesh.AddLink(tile, polys[3], a | 4, 0, 0);
         }
         return navmesh;
+    }
+
+    [Test]
+    public void AddTile_GrowsLinksForBuiltInAdjacency()
+    {
+        var mesh = CreateMesh(capacity: 2);
+        var tile = mesh.GetTile(0);
+        long a = mesh.GetPolyRefBase(tile);
+        var query = new Query(mesh);
+        Assert.That(query.Portal(a | 1, a | 2, out _, out _).Succeeded(), Is.True);
+        Assert.That(query.Portal(a | 2, a | 1, out _, out _).Succeeded(), Is.True);
+        Assert.That(tile.data.header.maxLinkCount, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void FinalizeShortcut_RejectsEndpointOutsideNarrowedPortal()
+    {
+        var mesh = CreateMesh();
+        var tile = mesh.GetTile(0);
+        long a = mesh.GetPolyRefBase(tile);
+        var query = new Query(mesh);
+        query.InitSlicedFindPath(a, a | 2, Start, End, new DtQueryDefaultFilter(), DtFindPathOption.AnyAngle);
+        Assert.That(query.UpdateSlicedFindPath(8, out _).Succeeded(), Is.True);
+        Assert.That(query.Flags(a | 2) & DtNodeFlags.DT_NODE_PARENT_DETACHED, Is.Not.Zero);
+
+        // Keep B and C adjacent but exclude the shortcut endpoint at z=0.5.
+        var link = tile.links[tile.links[tile.data.polys[1].firstLink].next];
+        Assert.That(link.refs, Is.EqualTo(a | 2));
+        link.side = 0;
+        link.bmax = 64;
+        var status = query.FinalizeSlicedFindPath(new long[3], out _, 3);
+        Assert.That(status.Failed(), Is.True);
     }
 
     [Test]
