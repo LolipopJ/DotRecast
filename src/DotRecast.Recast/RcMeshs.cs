@@ -972,7 +972,7 @@ namespace DotRecast.Recast
         /// limit must be restricted to <= #DT_VERTS_PER_POLYGON.
         ///
         /// @see rcAllocPolyMesh, rcContourSet, rcPolyMesh, rcConfig
-        public static RcPolyMesh BuildPolyMesh(RcContext ctx, RcContourSet cset, int nvp)
+        public static RcPolyMesh BuildPolyMesh(RcContext ctx, RcContourSet cset, int nvp, bool keepBorderVertices = false)
         {
             using var timer = ctx.ScopedTimer(RcTimerLabel.RC_TIMER_BUILD_POLYMESH);
 
@@ -1065,7 +1065,7 @@ namespace DotRecast.Recast
                     indices[j] = AddVertex(cont.verts[v + 0], cont.verts[v + 1], cont.verts[v + 2],
                         mesh.verts, firstVert, nextVert, ref mesh.nverts);
 
-                    if ((cont.verts[v + 3] & RC_BORDER_VERTEX) != 0)
+                    if (!keepBorderVertices && (cont.verts[v + 3] & RC_BORDER_VERTEX) != 0)
                     {
                         // This vertex should be removed.
                         vflags[indices[j]] = 1;
