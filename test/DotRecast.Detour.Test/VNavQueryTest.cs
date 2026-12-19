@@ -41,7 +41,7 @@ public class VNavQueryTest
         {
             for (int i = 3; i < 5; ++i)
             {
-                var point = polys[i] = new DtPoly(i, 4) { flags = 1, vertCount = 1, firstLink = DT_NULL_LINK };
+                var point = polys[i] = new DtPoly(i, 1) { flags = 1, vertCount = 1, firstLink = DT_NULL_LINK };
                 point.SetPolyType(DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION);
                 point.verts[0] = verts.Count / 3;
                 verts.AddRange([i == 3 ? 0.5f : 2.5f, 0, 0.5f]);
@@ -221,5 +221,26 @@ public class VNavQueryTest
             path, out int count, path.Length, out _);
         Assert.That(status.Succeeded() && !status.IsPartial(), Is.True);
         Assert.That(path[..count], Is.EqualTo(new[] { a, a | 3, a | 4, a | 2 }));
+    }
+
+    [Test]
+    public void PartialPath_CanEndAtSingleVertexLink()
+    {
+        var mesh = CreateMesh(withPoints: true);
+        var tile = mesh.GetTile(0);
+        long a = mesh.GetPolyRefBase(tile);
+        tile.data.polys[1].flags = 0;
+        var query = new Query(mesh);
+        var path = new long[8];
+        var goal = new RcVec3f(2, 1, 0.5f);
+        var status = query.FindPath(a, a | 1, Start, goal, new DtQueryDefaultFilter(),
+            DtFindPathOption.NoOption, path, out int count, path.Length, out bool stopped);
+        Assert.That(status.IsPartial() && !stopped, Is.True);
+        Assert.That(path[..count], Is.EqualTo(new[] { a, a | 3, a | 4 }));
+        long last = path[count - 1];
+        Assert.That(query.ClosestPointOnPoly(last, goal, out var point, out _).Succeeded(), Is.True);
+        Assert.That(point, Is.EqualTo(mesh.GetPolyCenter(last)));
+        Assert.That(query.GetPolyHeight(last, goal, out float height).Succeeded(), Is.True);
+        Assert.That(height, Is.EqualTo(point.Y));
     }
 }

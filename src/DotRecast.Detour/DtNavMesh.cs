@@ -1271,10 +1271,14 @@ namespace DotRecast.Detour
             // Off-mesh connections don't have detail polygons.
             if (poly.GetPolyType() == DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION)
             {
-                int i = poly.verts[0] * 3;
-                var v0 = new RcVec3f(tile.data.verts[i], tile.data.verts[i + 1], tile.data.verts[i + 2]);
-                i = poly.verts[1] * 3;
-                var v1 = new RcVec3f(tile.data.verts[i], tile.data.verts[i + 1], tile.data.verts[i + 2]);
+                var v0 = tile.data.verts.ToVec3(poly.verts[0] * 3);
+                if (poly.vertCount == 1)
+                {
+                    closest = v0;
+                    return;
+                }
+
+                var v1 = tile.data.verts.ToVec3(poly.verts[1] * 3);
                 DtUtils.DistancePtSegSqr2D(pos, v0, v1, out var t);
                 closest = RcVec3f.Lerp(v0, v1, t);
                 return;
