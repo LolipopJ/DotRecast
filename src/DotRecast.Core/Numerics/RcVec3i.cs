@@ -1,5 +1,6 @@
 ﻿using System;
 
+#nullable enable
 namespace DotRecast.Core.Numerics
 {
     public struct RcVec3i : IEquatable<RcVec3i>

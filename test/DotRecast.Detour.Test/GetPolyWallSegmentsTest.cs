@@ -80,6 +80,26 @@ public class GetPolyWallSegmentsTest : AbstractDetourTest
     };
 
     [Test]
+    public void ValidateWallBuffersAndOmitPortalsForEmptySlices()
+    {
+        var filter = new DtQueryDefaultFilter();
+        var segments = new RcSegmentVert[24];
+        var refs = new long[1];
+        int count = 0;
+        var status = query.GetPolyWallSegments(startRefs[0], filter, segments, refs.AsSpan(0, 0),
+            ref count, segments.Length);
+        Assert.That(status.Succeeded(), Is.True);
+        Assert.That(count, Is.EqualTo(Array.FindAll(REFS[0], r => r == 0).Length));
+
+        status = query.GetPolyWallSegments(startRefs[0], filter, segments, refs, ref count, segments.Length);
+        Assert.That(status.Failed(), Is.True);
+        Assert.That(count, Is.Zero);
+        status = query.GetPolyWallSegments(startRefs[0], filter, segments, default, ref count, segments.Length + 1);
+        Assert.That(status.Failed(), Is.True);
+        Assert.That(count, Is.Zero);
+    }
+
+    [Test]
     public void TestFindDistanceToWall()
     {
         const int MAX_SEGS = DtDetour.DT_VERTS_PER_POLYGON * 4;

@@ -2918,9 +2918,11 @@ namespace DotRecast.Detour
             resultCount = 0;
 
             // Validate input
-            if (!m_nav.IsValidPolyRef(startRef) || 
-                null == verts || nverts < 3 || 
-                null == filter || maxResult < 0)
+            if (!m_nav.IsValidPolyRef(startRef) || nverts < 3 || nverts > verts.Length ||
+                filter == null || maxResult < 0 ||
+                (!resultRef.IsEmpty && maxResult > resultRef.Length) ||
+                (!resultParent.IsEmpty && maxResult > resultParent.Length) ||
+                (!resultCost.IsEmpty && maxResult > resultCost.Length))
             {
                 return DtStatus.DT_FAILURE | DtStatus.DT_INVALID_PARAM;
             }
@@ -2979,9 +2981,12 @@ namespace DotRecast.Detour
 
                 if (n < maxResult)
                 {
-                    resultRef[n] = bestRef;
-                    resultParent[n] = parentRef;
-                    resultCost[n] = bestNode.total;
+                    if (!resultRef.IsEmpty)
+                        resultRef[n] = bestRef;
+                    if (!resultParent.IsEmpty)
+                        resultParent[n] = parentRef;
+                    if (!resultCost.IsEmpty)
+                        resultCost[n] = bestNode.total;
                     ++n;
                 }
                 else
@@ -3369,7 +3374,9 @@ namespace DotRecast.Detour
                 return DtStatus.DT_FAILURE | DtStatus.DT_INVALID_PARAM;
             }
 
-            if (null == filter)
+            bool storePortals = !segmentRefs.IsEmpty;
+            if (filter == null || maxSegments < 0 || maxSegments > segmentVerts.Length ||
+                (storePortals && maxSegments > segmentRefs.Length))
             {
                 return DtStatus.DT_FAILURE | DtStatus.DT_INVALID_PARAM;
             }
@@ -3378,8 +3385,6 @@ namespace DotRecast.Detour
             const int MAX_INTERVAL = 16;
             Span<DtSegInterval> ints = stackalloc DtSegInterval[MAX_INTERVAL];
             int nints;
-
-            bool storePortals = segmentRefs != null;
 
             status = DtStatus.DT_SUCCESS;
 
@@ -3434,7 +3439,7 @@ namespace DotRecast.Detour
                         seg.vmin = tile.data.verts.ToVec3(ivj);
                         seg.vmax = tile.data.verts.ToVec3(ivi);
                         segmentVerts[n] = seg;
-                        if (null != segmentRefs)
+                        if (storePortals)
                         {
                             segmentRefs[n] = neiRef;
                         }
@@ -3471,10 +3476,7 @@ namespace DotRecast.Detour
                             seg.vmax = RcVec.Lerp(tile.data.verts, vj, vi, tmax);
                             segmentVerts[n] = seg;
 
-                            if (null != segmentRefs)
-                            {
-                                segmentRefs[n] = ints[k].refs;
-                            }
+                            segmentRefs[n] = ints[k].refs;
 
                             n++;
                         }
@@ -3499,7 +3501,7 @@ namespace DotRecast.Detour
                             seg.vmax = RcVec.Lerp(tile.data.verts, vj, vi, tmax);
                             segmentVerts[n] = seg;
 
-                            if (null != segmentRefs)
+                            if (storePortals)
                             {
                                 segmentRefs[n] = 0;
                             }

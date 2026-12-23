@@ -17,6 +17,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 */
 
+using System;
 using System.Collections.Generic;
 using DotRecast.Core.Collections;
 using DotRecast.Core.Numerics;
@@ -126,6 +127,29 @@ public class FindPolysAroundShapeTest : AbstractDetourTest
             67.139801f, 66.507599f, 67.889801f, 69.539803f, 77.791168f, 75.186256f, 83.111412f
         }
     };
+
+    [Test]
+    public void ValidateShapeAndOptionalBuffers()
+    {
+        var filter = new DtQueryDefaultFilter();
+        var verts = GetQueryPoly(startPoss[0], endPoss[0]);
+        var status = query.FindPolysAroundShape(startRefs[0], verts.AsSpan(0, 0), 3, filter,
+            default, default, default, out int count, 256);
+        Assert.That(status.Failed(), Is.True);
+        Assert.That(count, Is.Zero);
+
+        var refs = new long[256];
+        status = query.FindPolysAroundShape(startRefs[0], verts, verts.Length, filter,
+            refs, refs.AsSpan(0, 0), default, out count, refs.Length);
+        Assert.That(status.Succeeded(), Is.True);
+        Assert.That(count, Is.EqualTo(REFS[0].Length));
+        Assert.That(refs[0], Is.EqualTo(startRefs[0]));
+
+        status = query.FindPolysAroundShape(startRefs[0], verts, verts.Length, filter,
+            default, default, new float[1], out count, 2);
+        Assert.That(status.Failed(), Is.True);
+        Assert.That(count, Is.Zero);
+    }
 
     [Test]
     public void TestFindPolysAroundShape()
