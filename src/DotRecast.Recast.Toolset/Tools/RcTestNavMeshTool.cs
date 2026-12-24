@@ -367,8 +367,7 @@ namespace DotRecast.Recast.Toolset.Tools
             tempQueryPoly[3].Y = epos.Y + agentHeight / 2;
             tempQueryPoly[3].Z = epos.Z + nz;
 
-            Span<float> tempCosts = stackalloc float[resultRefs.Length];
-            var status = navQuery.FindPolysAroundShape(startRef, tempQueryPoly, tempQueryPoly.Length, filter, resultRefs, resultParents, tempCosts, out resultCount, resultRefs.Length);
+            var status = navQuery.FindPolysAroundShape(startRef, tempQueryPoly, tempQueryPoly.Length, filter, resultRefs, resultParents, default, out resultCount, resultRefs.Length);
             if (status.Succeeded())
             {
                 for (int i = 0; i < tempQueryPoly.Length; ++i)
